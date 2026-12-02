@@ -16,6 +16,7 @@ import '../../systems/building_system.dart';
 import '../../systems/crafting_system.dart';
 import '../theme/app_theme.dart';
 import '../widgets/coachmark_tutorial_overlay.dart';
+import '../widgets/item_artwork_widget.dart';
 import '../widgets/mini_map_widget.dart';
 import 'character_stats_screen.dart';
 import 'crafting_screen.dart';
@@ -50,6 +51,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
   final Set<LogicalKeyboardKey> _pressedKeys = {};
   bool _isPaused = false;
   bool _showCoachmarks = false;
+  bool _isBottomBarExpanded = true;
   async.Timer? _toastClearTimer;
 
   final GlobalKey _joystickAnchorKey = GlobalKey();
@@ -130,6 +132,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     if (npc == null || !mounted) return;
     _game.activeNpcNotifier.value = null;
 
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     if (npc.role == NpcRole.wanderingMerchant) {
       await Navigator.of(context).push(
@@ -219,6 +222,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     if (chest == null || !mounted) return;
     _game.openChestNotifier.value = null;
 
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -242,6 +246,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
         setState(() {
           _showCoachmarks = true;
         });
+        _game.resetControlsBeforeModal();
         _game.pauseEngine();
       });
     }
@@ -252,6 +257,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
       _isPaused = false;
       _showCoachmarks = true;
     });
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
   }
 
@@ -268,6 +274,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
 
   Future<void> _openInventory() async {
     if (_showCoachmarks || _isPaused) return;
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -289,6 +296,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     if (_showCoachmarks || _isPaused) return;
     final Set<CraftingStation> stations =
         _game.chunkManager.getAvailableStations(_game.playerState.position);
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -311,6 +319,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
 
   Future<void> _openQuests() async {
     if (_showCoachmarks || _isPaused) return;
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -335,6 +344,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     if (_showCoachmarks || _isPaused) return;
     final hud = _game.hudNotifier.value;
     if (hud == null) return;
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -359,6 +369,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
 
   Future<void> _openCharacterStats() async {
     if (_showCoachmarks || _isPaused) return;
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -376,6 +387,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
   }
 
   Future<void> _openSettings() async {
+    _game.resetControlsBeforeModal();
     _game.pauseEngine();
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -414,7 +426,19 @@ class _GameplayScreenState extends State<GameplayScreen> {
 
     if (event is KeyDownEvent) {
       _pressedKeys.add(event.logicalKey);
-      if (event.logicalKey == LogicalKeyboardKey.space) {
+      if (event.logicalKey == LogicalKeyboardKey.digit1) {
+        _game.selectHotbarSlot(0);
+      } else if (event.logicalKey == LogicalKeyboardKey.digit2) {
+        _game.selectHotbarSlot(1);
+      } else if (event.logicalKey == LogicalKeyboardKey.digit3) {
+        _game.selectHotbarSlot(2);
+      } else if (event.logicalKey == LogicalKeyboardKey.digit4) {
+        _game.selectHotbarSlot(3);
+      } else if (event.logicalKey == LogicalKeyboardKey.digit5) {
+        _game.selectHotbarSlot(4);
+      } else if (event.logicalKey == LogicalKeyboardKey.digit6) {
+        _game.selectHotbarSlot(5);
+      } else if (event.logicalKey == LogicalKeyboardKey.space) {
         _game.triggerDodge();
       } else if (event.logicalKey == LogicalKeyboardKey.keyJ) {
         _game.triggerAttack();
@@ -476,6 +500,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     setState(() {
       _isPaused = !_isPaused;
       if (_isPaused) {
+        _game.resetControlsBeforeModal();
         _game.saveCurrentProgress(silent: true);
         _game.pauseEngine();
       } else {
@@ -617,7 +642,6 @@ class _GameplayScreenState extends State<GameplayScreen> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Live FPS Counter Pill
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
@@ -809,14 +833,62 @@ class _GameplayScreenState extends State<GameplayScreen> {
     );
   }
 
-  Widget _buildUtilityChips(HudSnapshot hud, {required bool wrapMode}) {
-    final List<Widget> chips = [
-      _HudUtilityChip(
-        icon: Icons.backpack,
-        label: '${AppStrings.tr('bag')} (I)',
-        accent: AppTheme.accentGold,
-        onTap: _openInventory,
+  Widget _buildPendingKitBanner(HudSnapshot hud) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppTheme.panelDark,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.accentGold, width: 1.5),
       ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.touch_app, color: AppTheme.accentGold, size: 15),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              AppStrings.isHinglish
+                  ? 'Zameen par tap karke ${hud.pendingKitName} lagayein'
+                  : 'Tap on the ground to place ${hud.pendingKitName}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: _game.cancelPendingKitPlacement,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppTheme.healthRed.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.healthRed),
+              ),
+              child: Text(
+                AppStrings.isHinglish ? 'RADD' : 'CANCEL',
+                style: const TextStyle(
+                  color: AppTheme.healthRed,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Collapsible Utility Menu Bar (BAG removed here since it is in the bottom Hotbar)
+  Widget _buildCollapsibleDockAndHotbar(HudSnapshot hud,
+      {required bool isNarrowPortrait}) {
+    final List<Widget> chips = [
       _HudUtilityChip(
         icon: Icons.handyman,
         label: hud.availableStations.length > 1
@@ -858,26 +930,223 @@ class _GameplayScreenState extends State<GameplayScreen> {
         ),
     ];
 
-    if (wrapMode) {
-      return Wrap(
-        spacing: 5,
-        runSpacing: 5,
-        alignment: WrapAlignment.center,
-        children: chips,
+    Widget? activeUpperPanel;
+    if (hud.pendingKitName != null) {
+      activeUpperPanel = _buildPendingKitBanner(hud);
+    } else if (hud.isBuildMode) {
+      activeUpperPanel = _BuildBlueprintBar(
+        selected: hud.selectedBlueprint,
+        inventory: _game.inventory,
+        canDemolish: hud.canDemolishNearby,
+        onSelect: _game.selectBlueprint,
+        onDemolish: _game.demolishNearestPlayerStructure,
+        onClose: _game.toggleBuildMode,
       );
+    } else if (_isBottomBarExpanded) {
+      activeUpperPanel = isNarrowPortrait
+          ? Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              alignment: WrapAlignment.center,
+              children: chips,
+            )
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: chips
+                    .map((c) => Padding(
+                          padding: const EdgeInsets.only(right: 5),
+                          child: c,
+                        ))
+                    .toList(),
+              ),
+            );
     }
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: chips
-            .map((c) => Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: c,
-                ))
-            .toList(),
-      ),
+    final double slotSize = isNarrowPortrait ? 38.0 : 42.0;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hud.pendingKitName == null && !hud.isBuildMode)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: InkWell(
+              onTap: () =>
+                  setState(() => _isBottomBarExpanded = !_isBottomBarExpanded),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0A111E).withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: AppTheme.borderGold.withValues(alpha: 0.7)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _isBottomBarExpanded
+                          ? Icons.keyboard_arrow_down
+                          : Icons.keyboard_arrow_up,
+                      size: 14,
+                      color: AppTheme.accentGold,
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      _isBottomBarExpanded ? 'HIDE MENU' : 'SHOW MENU',
+                      style: const TextStyle(
+                        color: AppTheme.accentGold,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+        if (activeUpperPanel != null) ...[
+          activeUpperPanel,
+          const SizedBox(height: 6),
+        ],
+
+        // Boxed 6-Slot Weapon & Placeable Item Hotbar + Bag Button
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A111E).withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.accentGold, width: 1.4),
+            boxShadow: const [
+              BoxShadow(
+                color: Colors.black87,
+                blurRadius: 10,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ...hud.hotbarSlots.map((slot) {
+                final Color borderColor = slot.isSelected
+                    ? (slot.isPlaceable
+                        ? AppTheme.staminaGreen
+                        : AppTheme.accentGold)
+                    : Colors.white24;
+
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                  child: GestureDetector(
+                    onTap: () => _game.selectHotbarSlot(slot.index),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: slotSize,
+                      height: slotSize,
+                      decoration: BoxDecoration(
+                        color: slot.isSelected
+                            ? borderColor.withValues(alpha: 0.22)
+                            : Colors.black45,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: borderColor,
+                          width: slot.isSelected ? 2.0 : 1.1,
+                        ),
+                      ),
+                      child: Stack(
+                        children: [
+                          if (slot.itemId != null)
+                            Center(
+                              child: ItemArtworkWidget(
+                                itemId: slot.itemId!,
+                                size: slotSize * 0.64,
+                              ),
+                            ),
+                          Positioned(
+                            left: 3,
+                            top: 2,
+                            child: Text(
+                              '${slot.index + 1}',
+                              style: TextStyle(
+                                color: slot.isSelected
+                                    ? AppTheme.accentGold
+                                    : Colors.white38,
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          if (slot.isPlaceable && slot.itemId != null)
+                            const Positioned(
+                              right: 2,
+                              top: 2,
+                              child: Icon(
+                                Icons.add_location_alt,
+                                size: 9,
+                                color: AppTheme.staminaGreen,
+                              ),
+                            ),
+                          if (slot.quantity > 1)
+                            Positioned(
+                              right: 3,
+                              bottom: 1.5,
+                              child: Text(
+                                '${slot.quantity}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w900,
+                                  shadows: [
+                                    Shadow(
+                                        color: Colors.black, blurRadius: 3),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              const SizedBox(width: 3),
+              GestureDetector(
+                onTap: _openInventory,
+                child: Container(
+                  width: slotSize * 0.85,
+                  height: slotSize,
+                  decoration: BoxDecoration(
+                    color: AppTheme.accentGold.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: AppTheme.borderGold),
+                  ),
+                  child: const Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.backpack,
+                          size: 14, color: AppTheme.accentGold),
+                      Text(
+                        'BAG',
+                        style: TextStyle(
+                          color: AppTheme.accentGold,
+                          fontSize: 8,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -889,6 +1158,7 @@ class _GameplayScreenState extends State<GameplayScreen> {
     final double padW = primarySize + secondarySize * 2 + 12.0;
     final double padH = secondarySize * 2 + primarySize * 0.45 + 12.0;
     final double midX = (padW - secondarySize) * 0.44;
+    final bool isPlacing = hud.isBuildMode || hud.pendingKitName != null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -899,14 +1169,13 @@ class _GameplayScreenState extends State<GameplayScreen> {
             padding: const EdgeInsets.only(bottom: 6),
             child: ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: hud.isBuildMode
+                backgroundColor: isPlacing
                     ? (hud.canBuildCurrent
                         ? AppTheme.staminaGreen
                         : AppTheme.healthRed)
                     : AppTheme.accentGold,
-                foregroundColor: hud.isBuildMode && !hud.canBuildCurrent
-                    ? Colors.white
-                    : Colors.black,
+                foregroundColor:
+                    isPlacing && !hud.canBuildCurrent ? Colors.white : Colors.black,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 minimumSize: Size.zero,
@@ -914,10 +1183,9 @@ class _GameplayScreenState extends State<GameplayScreen> {
               ),
               onPressed: _game.triggerInteract,
               icon: Icon(
-                  hud.isBuildMode ? Icons.add_home_work : Icons.touch_app,
-                  size: 15),
+                  isPlacing ? Icons.add_home_work : Icons.touch_app, size: 15),
               label: Text(
-                hud.isBuildMode && !hud.canBuildCurrent
+                isPlacing && !hud.canBuildCurrent
                     ? (hud.buildBlockedReason ?? 'Blocked')
                     : hud.contextActionLabel!,
                 style: const TextStyle(
@@ -933,7 +1201,6 @@ class _GameplayScreenState extends State<GameplayScreen> {
           height: padH,
           child: Stack(
             children: [
-              // TOP DIAMOND BUTTON: BOW
               Positioned(
                 top: 0,
                 left: midX,
@@ -947,8 +1214,6 @@ class _GameplayScreenState extends State<GameplayScreen> {
                   ),
                 ),
               ),
-
-              // LEFT DIAMOND BUTTON: DODGE
               Positioned(
                 left: 0,
                 top: (padH - secondarySize) * 0.5,
@@ -962,8 +1227,6 @@ class _GameplayScreenState extends State<GameplayScreen> {
                   ),
                 ),
               ),
-
-              // BOTTOM DIAMOND BUTTON: RUN
               Positioned(
                 bottom: 0,
                 left: midX,
@@ -979,19 +1242,17 @@ class _GameplayScreenState extends State<GameplayScreen> {
                   ),
                 ),
               ),
-
-              // RIGHT PRIMARY DIAMOND BUTTON: STRIKE / PLACE
               Positioned(
                 right: 0,
                 top: (padH - primarySize) * 0.5,
                 child: GestureDetector(
                   onTap: _game.triggerAttack,
                   child: _ActionCircleButton(
-                    icon: hud.isBuildMode ? Icons.foundation : Icons.gavel,
-                    label: hud.isBuildMode
+                    icon: isPlacing ? Icons.foundation : Icons.gavel,
+                    label: isPlacing
                         ? AppStrings.tr('place')
                         : AppStrings.tr('strike'),
-                    color: hud.isBuildMode
+                    color: isPlacing
                         ? AppTheme.staminaGreen
                         : const Color(0xFFEF4444),
                     size: primarySize,
@@ -1022,15 +1283,22 @@ class _GameplayScreenState extends State<GameplayScreen> {
                   child: GameWidget(game: _game),
                 ),
 
-                // Spatial anchor matching Flame's bottom-left Virtual Joystick
+                // Persistent Move Joystick Visual Ring + Coachmark Anchor
                 Positioned(
-                  left: 20,
-                  bottom: 20,
+                  left: 38,
+                  bottom: 38,
                   child: IgnorePointer(
-                    child: SizedBox(
+                    child: Container(
                       key: _joystickAnchorKey,
                       width: 88,
                       height: 88,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: const Color(0xFF38BDF8).withValues(alpha: 0.35),
+                          width: 1.5,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1058,9 +1326,15 @@ class _GameplayScreenState extends State<GameplayScreen> {
                                 ? 0
                                 : (hud.xp / hud.xpToNextLevel).clamp(0.0, 1.0);
 
+                            final Widget bottomDockAndHotbar =
+                                _buildCollapsibleDockAndHotbar(
+                              hud,
+                              isNarrowPortrait: isNarrowPortrait,
+                            );
+
                             if (isNarrowPortrait) {
                               final double bottomShelfOffset =
-                                  hud.contextActionLabel != null ? 176.0 : 140.0;
+                                  hud.contextActionLabel != null ? 190.0 : 154.0;
 
                               return Stack(
                                 children: [
@@ -1121,22 +1395,11 @@ class _GameplayScreenState extends State<GameplayScreen> {
                                     left: 0,
                                     right: 0,
                                     bottom: bottomShelfOffset,
-                                    child: hud.isBuildMode
-                                        ? _BuildBlueprintBar(
-                                            selected: hud.selectedBlueprint,
-                                            inventory: _game.inventory,
-                                            canDemolish: hud.canDemolishNearby,
-                                            onSelect: _game.selectBlueprint,
-                                            onDemolish: _game
-                                                .demolishNearestPlayerStructure,
-                                            onClose: _game.toggleBuildMode,
-                                          )
-                                        : _buildUtilityChips(hud,
-                                            wrapMode: true),
+                                    child: Center(child: bottomDockAndHotbar),
                                   ),
                                   Positioned(
                                     right: 0,
-                                    bottom: 4,
+                                    bottom: 18,
                                     child: _buildDiamondCombatCluster(
                                       hud,
                                       secondarySize: 44,
@@ -1151,11 +1414,11 @@ class _GameplayScreenState extends State<GameplayScreen> {
                             // LANDSCAPE / WIDE SCREEN LAYOUT
                             const double leftVitalsW = 225.0;
                             const double rightMapReserve = 152.0;
-                            const double leftJoystickZone = 112.0;
+                            const double leftJoystickZone = 134.0;
                             const double secondaryBtn = 50.0;
                             const double primaryBtn = 66.0;
                             const double diamondClusterW =
-                                primaryBtn + secondaryBtn * 2 + 22.0;
+                                primaryBtn + secondaryBtn * 2 + 18.0;
 
                             return Stack(
                               children: [
@@ -1211,25 +1474,12 @@ class _GameplayScreenState extends State<GameplayScreen> {
                                 Positioned(
                                   left: leftJoystickZone,
                                   right: diamondClusterW,
-                                  bottom: 6,
-                                  child: Center(
-                                    child: hud.isBuildMode
-                                        ? _BuildBlueprintBar(
-                                            selected: hud.selectedBlueprint,
-                                            inventory: _game.inventory,
-                                            canDemolish: hud.canDemolishNearby,
-                                            onSelect: _game.selectBlueprint,
-                                            onDemolish: _game
-                                                .demolishNearestPlayerStructure,
-                                            onClose: _game.toggleBuildMode,
-                                          )
-                                        : _buildUtilityChips(hud,
-                                            wrapMode: false),
-                                  ),
+                                  bottom: 8,
+                                  child: Center(child: bottomDockAndHotbar),
                                 ),
                                 Positioned(
-                                  right: 4,
-                                  bottom: 6,
+                                  right: 0,
+                                  bottom: 22,
                                   child: _buildDiamondCombatCluster(
                                     hud,
                                     secondarySize: secondaryBtn,
@@ -1496,9 +1746,11 @@ class _BuildBlueprintBar extends StatelessWidget {
         children: [
           Row(
             children: [
+              const Icon(Icons.touch_app, color: AppTheme.thirstBlue, size: 13),
+              const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  '${activeSpec.name} ($costText)',
+                  '${activeSpec.name} ($costText) • Tap map to place',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -1613,7 +1865,7 @@ class _HudUtilityChip extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(18),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: const Color(0xFF0A111E).withValues(alpha: 0.90),
           borderRadius: BorderRadius.circular(18),
@@ -1628,13 +1880,13 @@ class _HudUtilityChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: accent, size: 14),
+            Icon(icon, color: accent, size: 13.5),
             const SizedBox(width: 5),
             Text(
               label,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 10,
+                fontSize: 9.8,
                 fontWeight: FontWeight.w800,
               ),
             ),

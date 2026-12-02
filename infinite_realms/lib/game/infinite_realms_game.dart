@@ -1,10 +1,13 @@
 import 'dart:math';
+import 'dart:ui' as ui;
 import 'package:flame/components.dart';
+import 'package:flame/events.dart';
 import 'package:flame/game.dart';
 import 'package:flame/palette.dart';
 import 'package:flame/particles.dart';
 import 'package:flutter/material.dart';
 import '../ai/enemy_ai_system.dart';
+import '../assets/game_sprite_bank.dart';
 import '../audio/sound_manager.dart';
 import '../core/config/game_config.dart';
 import '../core/config/item_catalog.dart';
@@ -40,6 +43,26 @@ import 'components/player_component.dart';
 import 'components/projectile_layer_component.dart';
 import 'components/weather_overlay_component.dart';
 
+class HotbarSlotSnapshot {
+  final int index;
+  final String? itemId;
+  final String? itemName;
+  final int quantity;
+  final bool isSelected;
+  final bool isWeaponOrTool;
+  final bool isPlaceable;
+
+  const HotbarSlotSnapshot({
+    required this.index,
+    required this.itemId,
+    required this.itemName,
+    required this.quantity,
+    required this.isSelected,
+    required this.isWeaponOrTool,
+    required this.isPlaceable,
+  });
+}
+
 class HudSnapshot {
   final int fps;
   final double health;
@@ -71,6 +94,7 @@ class HudSnapshot {
   final Set<CraftingStation> availableStations;
   final bool isPlayerDead;
   final bool isBuildMode;
+  final String? pendingKitName;
   final BuildableType selectedBlueprint;
   final bool canBuildCurrent;
   final String? buildBlockedReason;
@@ -82,6 +106,8 @@ class HudSnapshot {
   final String objectiveLabel;
   final double? objectiveAngle;
   final int objectiveDistanceMeters;
+  final List<HotbarSlotSnapshot> hotbarSlots;
+  final int? selectedHotbarIndex;
 
   const HudSnapshot({
     required this.fps,
@@ -114,6 +140,7 @@ class HudSnapshot {
     required this.availableStations,
     required this.isPlayerDead,
     required this.isBuildMode,
+    required this.pendingKitName,
     required this.selectedBlueprint,
     required this.canBuildCurrent,
     required this.buildBlockedReason,
@@ -125,10 +152,12 @@ class HudSnapshot {
     required this.objectiveLabel,
     required this.objectiveAngle,
     required this.objectiveDistanceMeters,
+    required this.hotbarSlots,
+    required this.selectedHotbarIndex,
   });
 }
 
-class InfiniteRealmsGame extends FlameGame {
+class InfiniteRealmsGame extends FlameGame with TapCallbacks, DragCallbacks {
   final int saveSlot;
   final int worldSeed;
   final String worldName;
@@ -170,6 +199,15 @@ class InfiniteRealmsGame extends FlameGame {
 
   bool isBuildMode = false;
   BuildableType selectedBlueprint = BuildableType.woodenWall;
+  Vector2? _touchBuildTarget;
+  String? _pendingKitPropType;
+  String? _pendingKitItemId;
+  String? _pendingKitName;
+  int? _pendingKitHotbarIndex;
+  int? selectedHotbarIndex = 0;
+
+  static const int hotbarCount = 6;
+  static const double _maxTouchBuildRange = 240.0;
 
   InfiniteRealmsGame({
     this.saveSlot = 0,
@@ -238,20 +276,215 @@ class InfiniteRealmsGame extends FlameGame {
     camera.follow(playerComponent);
     camera.viewport.add(WeatherOverlayComponent(environment));
 
+    final ui.Image? joyBaseImg =
+        GameSpriteBank.instance.getSprite('ui_joystick_base');
+    final ui.Image? joyKnobImg =
+        GameSpriteBank.instance.getSprite('ui_joystick_knob');
+
     joystick = JoystickComponent(
-      knob: CircleComponent(
-        radius: 19,
-        paint: BasicPalette.white.withAlpha(210).paint(),
-      ),
-      background: CircleComponent(
-        radius: 44,
-        paint: BasicPalette.white.withAlpha(48).paint(),
-      ),
-      margin: const EdgeInsets.only(left: 20, bottom: 20),
+      knob: joyKnobImg != null
+          ? SpriteComponent(
+              sprite: Sprite(joyKnobImg),
+              size: Vector2.all(38),
+            )
+          : CircleComponent(
+              radius: 19,
+              paint: BasicPalette.white.withAlpha(220).paint(),
+            ),
+      background: joyBaseImg != null
+          ? SpriteComponent(
+              sprite: Sprite(joyBaseImg),
+              size: Vector2.all(88),
+            )
+          : CircleComponent(
+              radius: 44,
+              paint: BasicPalette.white.withAlpha(65).paint(),
+            ),
+      margin: const EdgeInsets.only(left: 38, bottom: 38),
+      priority: 200,
     );
     camera.viewport.add(joystick);
 
     _emitHudSnapshot();
+  }
+
+  @override
+  void onGameResize(Vector2 size) {
+    super.onGameResize(size);
+    if (isLoaded) {
+      joystick.priority = 200;
+      joystick.knob?.position.setZero();
+    }
+  }
+
+  /// Resets joystick state before opening modal screens so it never gets stuck
+  /// or disappears after returning from Bag/Craft/Shop.
+  void resetControlsBeforeModal() {
+    _keyboardDirection.setZero();
+    playerComponent.moveInput.setZero();
+    playerComponent.sprintInput = false;
+    joystick.knob?.position.setZero();
+  }
+
+  static bool _isItemWeaponOrTool(ItemDefinition def) {
+    return def.attackDamage > 0 ||
+        def.id.contains('sword') ||
+        def.id.contains('axe') ||
+        def.id.contains('pickaxe') ||
+        def.id.contains('bow') ||
+        def.id.contains('rod');
+  }
+
+  static bool _isItemPlaceable(ItemDefinition def) {
+    return def.placeablePropType != null ||
+        def.id == 'wood' ||
+        def.id == 'stone';
+  }
+
+  /// Selects a slot in the bottom 6-slot Hotbar:
+  /// - Weapon/Tool: equips immediately as active main-hand weapon/tool.
+  /// - Placeable item/kit: activates touch-to-place mode on the map.
+  /// - Consumable: uses 1 item when tapped while selected (or readies it).
+  void selectHotbarSlot(int index) {
+    if (index < 0 || index >= hotbarCount) return;
+
+    final bool wasAlreadySelected = selectedHotbarIndex == index;
+    selectedHotbarIndex = index;
+
+    if (_pendingKitPropType != null) {
+      _clearPendingKitWithoutRefund();
+    }
+    if (isBuildMode) {
+      isBuildMode = false;
+      _touchBuildTarget = null;
+      buildPreview.isActive = false;
+    }
+
+    final InventoryItem? slotItem =
+        index < inventory.slots.length ? inventory.slots[index] : null;
+    if (slotItem == null) {
+      _emitHudSnapshot();
+      return;
+    }
+
+    final ItemDefinition def = ItemCatalog.get(slotItem.itemId);
+
+    // 1. Placeable kit or material (wood -> wooden wall, stone -> stone wall)
+    if (def.placeablePropType != null) {
+      if (chunkManager.isInDungeon) {
+        showToast(_hi
+            ? 'Gufa ke andar nahi laga sakte!'
+            : 'Cannot place items inside caverns');
+        _emitHudSnapshot();
+        return;
+      }
+      _pendingKitPropType = def.placeablePropType;
+      _pendingKitItemId = def.id;
+      _pendingKitName = def.name;
+      _pendingKitHotbarIndex = index;
+      _touchBuildTarget = playerState.position +
+          Vector2(cos(playerState.facingAngle), sin(playerState.facingAngle)) *
+              48.0;
+      _syncBuildPreview();
+      showToast(_hi
+          ? 'Zameen par tap karke ${def.name} lagayein!'
+          : 'Tap on the ground to place ${def.name}!');
+      _emitHudSnapshot();
+      return;
+    }
+
+    if (def.id == 'wood' || def.id == 'stone') {
+      if (!chunkManager.isInDungeon) {
+        selectedBlueprint = def.id == 'stone'
+            ? BuildableType.stoneWall
+            : BuildableType.woodenWall;
+        isBuildMode = true;
+        _touchBuildTarget = playerState.position +
+            Vector2(cos(playerState.facingAngle),
+                    sin(playerState.facingAngle)) *
+                48.0;
+        _syncBuildPreview();
+        showToast(_hi
+            ? 'Zameen par tap karke ${BuildingSystem.getSpec(selectedBlueprint).name} lagayein!'
+            : 'Tap map to place ${BuildingSystem.getSpec(selectedBlueprint).name}');
+      }
+      _emitHudSnapshot();
+      return;
+    }
+
+    // 2. Weapon / Tool -> Equip into Main Hand
+    if (_isItemWeaponOrTool(def)) {
+      final InventoryActionResult res =
+          inventory.activateSlot(index, playerState);
+      SoundManager.instance.playSfx(GameSound.pickup);
+      showToast(res.message);
+      _emitHudSnapshot();
+      return;
+    }
+
+    // 3. Consumable -> Tap once to select, tap again (or tap USE) to consume
+    if (wasAlreadySelected) {
+      final InventoryActionResult res =
+          inventory.activateSlot(index, playerState);
+      if (res.success) {
+        SoundManager.instance.playSfx(GameSound.pickup);
+      }
+      showToast(res.message);
+    } else {
+      showToast(_hi
+          ? '${def.name} chuna gaya — use karne ke liye dobara tap karein'
+          : 'Selected ${def.name} — tap again to use');
+    }
+    _emitHudSnapshot();
+  }
+
+  void _clearPendingKitWithoutRefund() {
+    _pendingKitPropType = null;
+    _pendingKitItemId = null;
+    _pendingKitName = null;
+    _pendingKitHotbarIndex = null;
+    _touchBuildTarget = null;
+    buildPreview.isActive = isBuildMode;
+  }
+
+  @override
+  void onTapUp(TapUpEvent event) {
+    super.onTapUp(event);
+    if (!playerState.isAlive) return;
+
+    final Vector2 worldPos = camera.globalToLocal(event.localPosition);
+
+    if (_pendingKitPropType != null) {
+      _aimBuildCursorAt(worldPos);
+      _confirmPendingKitPlacement();
+      return;
+    }
+
+    if (isBuildMode) {
+      _aimBuildCursorAt(worldPos);
+      confirmBuildPlacement();
+    }
+  }
+
+  @override
+  void onDragUpdate(DragUpdateEvent event) {
+    super.onDragUpdate(event);
+    if (!playerState.isAlive) return;
+
+    if (_pendingKitPropType != null || isBuildMode) {
+      final Vector2 worldPos = camera.globalToLocal(event.localEndPosition);
+      _aimBuildCursorAt(worldPos);
+      _emitHudSnapshot();
+    }
+  }
+
+  void _aimBuildCursorAt(Vector2 worldPos) {
+    _touchBuildTarget = worldPos.clone();
+    final Vector2 toTarget = worldPos - playerState.position;
+    if (toTarget.length2 > 1.0) {
+      playerState.facingAngle = atan2(toTarget.y, toTarget.x);
+    }
+    _syncBuildPreview();
   }
 
   void _spawnInitialAetherRift() {
@@ -471,6 +704,10 @@ class InfiniteRealmsGame extends FlameGame {
   }
 
   void triggerAttack() {
+    if (_pendingKitPropType != null) {
+      _confirmPendingKitPlacement();
+      return;
+    }
     if (isBuildMode) {
       confirmBuildPlacement();
       return;
@@ -485,13 +722,17 @@ class InfiniteRealmsGame extends FlameGame {
           : 'Base building is disabled inside caverns');
       return;
     }
+    if (_pendingKitPropType != null) {
+      cancelPendingKitPlacement();
+    }
     isBuildMode = !isBuildMode;
+    _touchBuildTarget = null;
     buildPreview.isActive = isBuildMode;
     if (isBuildMode) {
       _syncBuildPreview();
       showToast(_hi
-          ? 'Build Mode ON — Nishana lagakar LAGAO (E) dabayein'
-          : 'Build Mode ON — Aim & tap PLACE (E)');
+          ? 'Build Mode ON — Zameen par kahin bhi tap karke lagayein!'
+          : 'Build Mode ON — Tap anywhere on the ground to place!');
     } else {
       showToast(_hi ? 'Build Mode Band' : 'Build Mode OFF');
     }
@@ -500,28 +741,96 @@ class InfiniteRealmsGame extends FlameGame {
 
   void selectBlueprint(BuildableType type) {
     selectedBlueprint = type;
+    if (_pendingKitPropType != null) {
+      cancelPendingKitPlacement();
+    }
     if (!isBuildMode && !chunkManager.isInDungeon) {
       isBuildMode = true;
+      _touchBuildTarget = null;
       buildPreview.isActive = true;
     }
     _syncBuildPreview();
     _emitHudSnapshot();
   }
 
-  void confirmBuildPlacement() {
-    if (!isBuildMode) return;
-    final BlueprintSpec spec = BuildingSystem.getSpec(selectedBlueprint);
-    final PlacementValidation val = BuildingSystem.validatePlacement(
-      spec: spec,
-      playerPos: playerState.position,
-      facingAngle: playerState.facingAngle,
-      chunkManager: chunkManager,
-      inventory: inventory,
-      inDungeon: chunkManager.isInDungeon,
+  PlacementValidation _validateAtPoint({
+    required BlueprintSpec spec,
+    required Vector2 rawPoint,
+    required bool checkCost,
+  }) {
+    if (chunkManager.isInDungeon) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: rawPoint.clone(),
+        blockedReason: _hi ? 'Gufa mein mana hai' : 'Cannot build in caverns',
+      );
+    }
+
+    const double ts = GameConfig.tileSize;
+    final Vector2 snapped = Vector2(
+      (rawPoint.x / ts).floor() * ts + ts * 0.5,
+      (rawPoint.y / ts).floor() * ts + ts * 0.5,
     );
 
-    if (!val.isValid) {
-      showToast(val.blockedReason ??
+    final double dist = snapped.distanceTo(playerState.position);
+    if (dist > _maxTouchBuildRange) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: snapped,
+        blockedReason:
+            _hi ? 'Bahut door hai — paas tap karein' : 'Too far — tap closer',
+      );
+    }
+
+    if (dist < 22.0) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: snapped,
+        blockedReason:
+            _hi ? 'Player ke upar nahi laga sakte' : 'Too close to hero',
+      );
+    }
+
+    if (!chunkManager.getBiomeAtWorldPos(snapped).isWalkable) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: snapped,
+        blockedReason:
+            _hi ? 'Paani par nahi bana sakte' : 'Cannot build on water',
+      );
+    }
+
+    final WorldProp? existing = chunkManager.findNearestProp(snapped, 24.0);
+    if (existing != null && !existing.isDestroyed) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: snapped,
+        blockedReason: _hi ? 'Yeh jagah bhari hui hai' : 'Blocked by obstacle',
+      );
+    }
+
+    if (checkCost && !BuildingSystem.canAfford(spec, inventory)) {
+      return PlacementValidation(
+        isValid: false,
+        snappedPosition: snapped,
+        blockedReason: _hi ? 'Saaman kam hai' : 'Missing materials',
+      );
+    }
+
+    return PlacementValidation(
+      isValid: true,
+      snappedPosition: snapped,
+    );
+  }
+
+  void confirmBuildPlacement() {
+    if (!isBuildMode) return;
+    _syncBuildPreview();
+    final BlueprintSpec spec = BuildingSystem.getSpec(selectedBlueprint);
+    final PlacementValidation? val = buildPreview.currentValidation;
+
+    if (val == null || !val.isValid) {
+      showToast(val?.blockedReason ??
           (_hi ? 'Yahan nahi bana sakte' : 'Cannot place structure here'));
       return;
     }
@@ -544,6 +853,58 @@ class InfiniteRealmsGame extends FlameGame {
       _syncBuildPreview();
       _emitHudSnapshot();
     }
+  }
+
+  void _confirmPendingKitPlacement() {
+    final String? propType = _pendingKitPropType;
+    final String? kitItemId = _pendingKitItemId;
+    if (propType == null) return;
+
+    _syncBuildPreview();
+    final PlacementValidation? val = buildPreview.currentValidation;
+    if (val == null || !val.isValid) {
+      showToast(val?.blockedReason ??
+          (_hi ? 'Yahan nahi laga sakte' : 'Cannot place item here'));
+      return;
+    }
+
+    // Consume 1 kit from inventory / hotbar if still unconsumed
+    if (_pendingKitHotbarIndex != null && kitItemId != null) {
+      inventory.removeItem(kitItemId, 1);
+    }
+
+    final WorldProp? placed = chunkManager.placeStationProp(
+      propTypeString: propType,
+      position: val.snappedPosition,
+    );
+    if (placed != null) {
+      playerBuiltStructures.add(placed);
+      SoundManager.instance.playSfx(GameSound.craft);
+      _spawnHitParticles(val.snappedPosition, const Color(0xFFF4C96B));
+      questManager.recordEvent(QuestObjectiveType.buildStructures, 1);
+      showToast(_hi
+          ? '${placed.displayName} lag gaya!'
+          : 'Placed ${placed.displayName}!');
+
+      // Keep placement active if more of the same kit remain in the hotbar slot
+      if (_pendingKitHotbarIndex != null &&
+          kitItemId != null &&
+          inventory.countOf(kitItemId) > 0) {
+        _syncBuildPreview();
+      } else {
+        _clearPendingKitWithoutRefund();
+      }
+      _emitHudSnapshot();
+    }
+  }
+
+  void cancelPendingKitPlacement() {
+    if (_pendingKitHotbarIndex == null && _pendingKitItemId != null) {
+      inventory.addItem(_pendingKitItemId!, quantity: 1);
+    }
+    _clearPendingKitWithoutRefund();
+    showToast(_hi ? 'Placement radd kar diya' : 'Placement cancelled');
+    _emitHudSnapshot();
   }
 
   void demolishNearestPlayerStructure() {
@@ -579,24 +940,52 @@ class InfiniteRealmsGame extends FlameGame {
   }
 
   void _syncBuildPreview() {
+    if (_pendingKitPropType != null) {
+      final BlueprintSpec kitSpec = BuildingSystem.getSpec(
+        _pendingKitPropType == 'workbench'
+            ? BuildableType.workbench
+            : BuildableType.campfire,
+      );
+      final Vector2 aimPoint = _touchBuildTarget ??
+          (playerState.position +
+              Vector2(cos(playerState.facingAngle),
+                      sin(playerState.facingAngle)) *
+                  48.0);
+      buildPreview.isActive = true;
+      buildPreview.selectedSpec = kitSpec;
+      buildPreview.currentValidation = _validateAtPoint(
+        spec: kitSpec,
+        rawPoint: aimPoint,
+        checkCost: false,
+      );
+      return;
+    }
+
     if (!isBuildMode) {
       buildPreview.isActive = false;
       return;
     }
+
     final BlueprintSpec spec = BuildingSystem.getSpec(selectedBlueprint);
+    final Vector2 aimPoint = _touchBuildTarget ??
+        (playerState.position +
+            Vector2(cos(playerState.facingAngle), sin(playerState.facingAngle)) *
+                48.0);
+    buildPreview.isActive = true;
     buildPreview.selectedSpec = spec;
-    buildPreview.currentValidation = BuildingSystem.validatePlacement(
+    buildPreview.currentValidation = _validateAtPoint(
       spec: spec,
-      playerPos: playerState.position,
-      facingAngle: playerState.facingAngle,
-      chunkManager: chunkManager,
-      inventory: inventory,
-      inDungeon: chunkManager.isInDungeon,
+      rawPoint: aimPoint,
+      checkCost: true,
     );
   }
 
   void _enterDungeon(WorldProp entrance) {
+    if (_pendingKitPropType != null) {
+      cancelPendingKitPlacement();
+    }
     isBuildMode = false;
+    _touchBuildTarget = null;
     buildPreview.isActive = false;
 
     _savedOverworldEnemies
@@ -1038,6 +1427,11 @@ class InfiniteRealmsGame extends FlameGame {
   void triggerInteract() {
     if (!playerState.isAlive) return;
 
+    if (_pendingKitPropType != null) {
+      _confirmPendingKitPlacement();
+      return;
+    }
+
     if (isBuildMode) {
       confirmBuildPlacement();
       return;
@@ -1261,24 +1655,26 @@ class InfiniteRealmsGame extends FlameGame {
   }
 
   void placePropFromInventorySlot(int slotIndex) {
+    final String? rawItemId =
+        (slotIndex >= 0 && slotIndex < inventory.slots.length)
+            ? inventory.slots[slotIndex]?.itemId
+            : null;
     final InventoryActionResult res =
         inventory.activateSlot(slotIndex, playerState);
     if (res.placeablePropType != null) {
-      final Vector2 placePos = playerState.position +
+      isBuildMode = false;
+      _pendingKitPropType = res.placeablePropType;
+      _pendingKitItemId = rawItemId;
+      _pendingKitHotbarIndex = null;
+      _pendingKitName =
+          rawItemId != null ? ItemCatalog.get(rawItemId).name : 'Structure';
+      _touchBuildTarget = playerState.position +
           Vector2(cos(playerState.facingAngle), sin(playerState.facingAngle)) *
-              42.0;
-      final WorldProp? placed = chunkManager.placeStationProp(
-        propTypeString: res.placeablePropType!,
-        position: placePos,
-      );
-      if (placed != null) {
-        playerBuiltStructures.add(placed);
-        SoundManager.instance.playSfx(GameSound.craft);
-        questManager.recordEvent(QuestObjectiveType.buildStructures, 1);
-        showToast(_hi
-            ? '${placed.displayName} aapke saamne lag gaya!'
-            : '${res.message} in front of you!');
-      }
+              48.0;
+      _syncBuildPreview();
+      showToast(_hi
+          ? 'Zameen par kahin bhi tap karke $_pendingKitName lagayein!'
+          : 'Tap anywhere on the ground to place $_pendingKitName!');
     } else {
       showToast(res.message);
     }
@@ -1310,7 +1706,7 @@ class InfiniteRealmsGame extends FlameGame {
 
     chunkManager.update(dt, playerState.position);
     _updateAetherRifts(dt);
-    if (isBuildMode) {
+    if (isBuildMode || _pendingKitPropType != null) {
       _syncBuildPreview();
     }
 
@@ -1552,6 +1948,11 @@ class InfiniteRealmsGame extends FlameGame {
   }
 
   String? _resolveContextActionLabel(WorldProp? nearby, NpcEntity? nearbyNpc) {
+    if (_pendingKitPropType != null) {
+      return _hi
+          ? '${_pendingKitName ?? 'Kit'} Lagayein'
+          : 'Place ${_pendingKitName ?? 'Item'}';
+    }
     if (isBuildMode) {
       final String name = BuildingSystem.getSpec(selectedBlueprint).name;
       return _hi ? '$name Lagayein' : 'Place $name';
@@ -1617,6 +2018,34 @@ class InfiniteRealmsGame extends FlameGame {
     return null;
   }
 
+  List<HotbarSlotSnapshot> _buildHotbarSnapshots() {
+    return List.generate(hotbarCount, (i) {
+      final InventoryItem? slotItem =
+          i < inventory.slots.length ? inventory.slots[i] : null;
+      if (slotItem == null) {
+        return HotbarSlotSnapshot(
+          index: i,
+          itemId: null,
+          itemName: null,
+          quantity: 0,
+          isSelected: selectedHotbarIndex == i,
+          isWeaponOrTool: false,
+          isPlaceable: false,
+        );
+      }
+      final ItemDefinition def = ItemCatalog.get(slotItem.itemId);
+      return HotbarSlotSnapshot(
+        index: i,
+        itemId: slotItem.itemId,
+        itemName: def.name,
+        quantity: slotItem.quantity,
+        isSelected: selectedHotbarIndex == i,
+        isWeaponOrTool: _isItemWeaponOrTool(def),
+        isPlaceable: _isItemPlaceable(def),
+      );
+    });
+  }
+
   void _emitHudSnapshot() {
     final BiomeType biome =
         chunkManager.getBiomeAtWorldPos(playerState.position);
@@ -1678,6 +2107,7 @@ class InfiniteRealmsGame extends FlameGame {
       availableStations: chunkManager.getAvailableStations(playerState.position),
       isPlayerDead: !playerState.isAlive,
       isBuildMode: isBuildMode,
+      pendingKitName: _pendingKitName,
       selectedBlueprint: selectedBlueprint,
       canBuildCurrent: buildPreview.currentValidation?.isValid ?? false,
       buildBlockedReason: buildPreview.currentValidation?.blockedReason,
@@ -1691,6 +2121,8 @@ class InfiniteRealmsGame extends FlameGame {
       objectiveLabel: beacon.label,
       objectiveAngle: beacon.angle,
       objectiveDistanceMeters: beacon.distMeters,
+      hotbarSlots: _buildHotbarSnapshots(),
+      selectedHotbarIndex: selectedHotbarIndex,
     );
   }
 

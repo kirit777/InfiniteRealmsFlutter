@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../assets/game_sprite_bank.dart';
 import '../../audio/sound_manager.dart';
 import '../../l10n/app_strings.dart';
 import '../theme/app_theme.dart';
@@ -15,6 +16,17 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final SoundManager _sound = SoundManager.instance;
+  final GameSpriteBank _sprites = GameSpriteBank.instance;
+  bool _syncingSprites = false;
+
+  Future<void> _reSyncSprites() async {
+    if (_syncingSprites) return;
+    setState(() => _syncingSprites = true);
+    await _sprites.initializeAndSync(forceRefresh: true);
+    if (mounted) {
+      setState(() => _syncingSprites = false);
+    }
+  }
 
   Future<void> _resetTutorialFlag() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
@@ -59,7 +71,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Language Toggle (English / Hinglish)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -91,7 +102,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const Divider(color: Colors.white12, height: 22),
 
-                    // Master Volume
                     _VolumeSliderRow(
                       label: AppStrings.tr('master_vol'),
                       value: _sound.masterVolume,
@@ -138,7 +148,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       },
                     ),
 
-                    // Custom Offline Audio Pack Detection Badge
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
@@ -161,6 +170,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               color: AppTheme.staminaGreen,
                               fontSize: 11.5,
                               fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 10),
+
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _sprites.loadedCountNotifier,
+                              builder: (context, count, _) {
+                                return Text(
+                                  'HD Sprite Textures: $count/${_sprites.totalSpriteCount} Cached',
+                                  style: const TextStyle(
+                                    color: AppTheme.thirstBlue,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _syncingSprites ? null : _reSyncSprites,
+                            icon: const Icon(Icons.refresh,
+                                size: 15, color: AppTheme.accentGold),
+                            label: Text(
+                              _syncingSprites ? 'SYNCING...' : 'REFRESH',
+                              style: const TextStyle(
+                                color: AppTheme.accentGold,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
                           ),
                         ],
